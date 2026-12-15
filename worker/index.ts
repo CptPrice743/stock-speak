@@ -105,8 +105,17 @@ async function readStateFromKV(env: Env): Promise<{ watchlist: StockItem[]; conf
     writes.push(env.STOCK_SPEAK_KV.put(KV_CONFIG_KEY, JSON.stringify(config)));
   } else {
     config = { ...DEFAULT_CONFIG, ...config };
-    if (config.geminiModel === 'models/gemini-3.8-live-extended-thinking') {
-      config.geminiModel = 'models/gemini-3.8-live';
+    if (
+      config.geminiModel === 'models/gemini-3.8-live-extended-thinking' ||
+      config.geminiModel === 'models/gemini-3.8-live' ||
+      config.geminiModel === 'gemini-3.8-live'
+    ) {
+      config.geminiModel = 'models/gemini-4-live';
+      if (config.geminiVoiceName === 'Aoede') {
+        config.geminiVoiceName = 'Zephyr';
+      }
+      config.configVersion += 1;
+      config.updatedAt = new Date().toISOString();
       writes.push(env.STOCK_SPEAK_KV.put(KV_CONFIG_KEY, JSON.stringify(config)));
     }
   }

@@ -636,6 +636,68 @@ select:focus-visible {
   color: #00e676;
 }
 
+.voice-picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-demo-voice {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 0.9rem;
+}
+
+.voice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 10px;
+}
+
+.voice-card {
+  font: inherit;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #383e4c;
+  background: #0b0d12;
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.voice-card.is-selected {
+  border: 2px solid #ffd600;
+  background: #171506;
+}
+
+.voice-card.is-playing {
+  border: 2px solid #00e5ff;
+  background: #071920;
+}
+
+.voice-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-card-status {
+  font-size: 0.78rem;
+  color: #00e5ff;
+  font-weight: 700;
+}
+
+.voice-card-tag {
+  font-size: 0.82rem;
+  color: #b5b5b5;
+}
+
 .wl-actions {
   margin-left: auto;
   display: flex;

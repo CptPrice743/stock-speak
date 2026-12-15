@@ -9,9 +9,24 @@ import {
   searchIndianStocks,
 } from './api';
 import { DEFAULT_CONFIG, DEFAULT_WATCHLIST } from './defaults';
+import type { GeminiVoicePreviewer, VoicePreviewState } from './gemini-live';
 import { inferAssetType, KNOWN_INDIAN_STOCKS } from './indic-stocks';
 import { buildStockAnnouncement, SpeechController } from './speech';
-import type { AppConfig, AssetType, SearchMatch, StockItem } from './types';
+import type { AppConfig, AssetType, Language, SearchMatch, StockItem } from './types';
+
+const GEMINI_VOICE_PRESETS: Array<{ name: string; tag: string }> = [
+  { name: 'Zephyr', tag: 'Bright • Recommended' },
+  { name: 'Kore', tag: 'Firm & Clear' },
+  { name: 'Aoede', tag: 'Breezy & Warm' },
+  { name: 'Vindemiatrix', tag: 'Gentle & Calm' },
+  { name: 'Despina', tag: 'Smooth' },
+  { name: 'Achird', tag: 'Friendly' },
+  { name: 'Puck', tag: 'Upbeat' },
+  { name: 'Charon', tag: 'Informative' },
+  { name: 'Orus', tag: 'Resonant' },
+  { name: 'Leda', tag: 'Soft & Light' },
+  { name: 'Fenrir', tag: 'Expressive' },
+];
 
 const QUICK_ADD_SYMBOLS = [
   '^NSEI',
@@ -44,6 +59,10 @@ export function mountAdminApp(root: HTMLElement): void {
   let errorMsg = '';
   let authenticated = Boolean(getAdminPin());
   const speech = new SpeechController();
+  let voicePreviewer: GeminiVoicePreviewer | null = null;
+  let previewingVoice = '';
+  let previewState: VoicePreviewState | 'idle' = 'idle';
+  let previewDetail = '';
 
   async function loadPortalData(): Promise<void> {
     errorMsg = '';
@@ -320,20 +339,49 @@ export function mountAdminApp(root: HTMLElement): void {
                 required
               />
               <datalist id="gemini-model-presets">
+                <option value="models/gemini-4-live"></option>
                 <option value="models/gemini-3.8-live"></option>
-                <option value="models/gemini-3.8-live-extended-thinking"></option>
                 <option value="models/gemini-3.1-flash-live-preview"></option>
                 <option value="models/gemini-2.5-flash-native-audio-latest"></option>
               </datalist>
             </div>
 
             <div class="field-group">
-              <label for="cfg-gemini-voice">Gemini Voice Preset</label>
-              <select id="cfg-gemini-voice">
-                ${['Aoede', 'Puck', 'Kore', 'Charon', 'Fenrir']
-                  .map((v) => `<option value="${v}" ${config.geminiVoiceName === v ? 'selected' : ''}>${v}</option>`)
-                  .join('')}
-              </select>
+              <div class="voice-picker-head">
+                <label for="cfg-gemini-voice">Gemini Voice Preset (Tap a voice to select &amp; demo)</label>
+                <button type="button" id="btn-demo-voice" class="admin-btn-secondary btn-demo-voice">
+                  ${previewState === 'playing' || previewState === 'connecting' ? '⏹️ Stop Demo' : '🔊 Demo Voice'}
+                </button>
+              </div>
+              <input type="hidden" id="cfg-gemini-voice" value="${escapeHtml(config.geminiVoiceName)}" />
+              <div class="voice-grid" role="radiogroup" aria-label="Gemini Voice Preset">
+                ${GEMINI_VOICE_PRESETS.map((v) => {
+                  const isSelected = config.geminiVoiceName === v.name;
+                  const isActivePreview =
+                    previewingVoice === v.name && (previewState === 'connecting' || previewState === 'playing');
+                  const statusLabel = isActivePreview
+                    ? previewState === 'connecting'
+                      ? '⏳ Connecting...'
+                      : '🗣️ Playing...'
+                    : '▶ Tap to demo';
+                  return `
+                    <button
+                      type="button"
+                      class="voice-card ${isSelected ? 'is-selected' : ''} ${isActivePreview ? 'is-playing' : ''}"
+                      data-voice="${v.name}"
+                      role="radio"
+                      aria-checked="${isSelected ? 'true' : 'false'}"
+                    >
+                      <span class="voice-card-top">
+                        <strong>${v.name}</strong>
+                        <span class="voice-card-status">${statusLabel}</span>
+                      </span>
+                      <span class="voice-card-tag">${v.tag}</span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+              <p id="voice-preview-status" class="admin-muted" role="status">${escapeHtml(previewDetail)}</p>
             </div>
 
             <div class="checkbox-row">
@@ -535,6 +583,105 @@ export function mountAdminApp(root: HTMLElement): void {
       if (pauseVal) pauseVal.textContent = `${pauseSlider.value}ms`;
     });
 
+    function updateVoicePickerUi(): void {
+      const hiddenInput = root.querySelector<HTMLInputElement>('#cfg-gemini-voice');
+      if (hiddenInput) hiddenInput.value = config.geminiVoiceName;
+
+      const demoBtn = root.querySelector<HTMLButtonElement>('#btn-demo-voice');
+      if (demoBtn) {
+        demoBtn.textContent =
+          previewState === 'playing' || previewState === 'connecting' ? '⏹️ Stop Demo' : '🔊 Demo Voice';
+      }
+
+      const statusEl = root.querySelector<HTMLElement>('#voice-preview-status');
+      if (statusEl) statusEl.textContent = previewDetail;
+
+      root.querySelectorAll<HTMLButtonElement>('.voice-card').forEach((card) => {
+        const vName = card.dataset.voice || '';
+        const isSelected = config.geminiVoiceName === vName;
+        const isPlaying =
+          previewingVoice === vName && (previewState === 'connecting' || previewState === 'playing');
+        card.classList.toggle('is-selected', isSelected);
+        card.classList.toggle('is-playing', isPlaying);
+        card.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+        const st = card.querySelector<HTMLElement>('.voice-card-status');
+        if (st) {
+          st.textContent = isPlaying
+            ? previewState === 'connecting'
+              ? '⏳ Connecting...'
+              : '🗣️ Playing...'
+            : '▶ Tap to demo';
+        }
+      });
+    }
+
+    async function runVoiceDemo(voiceName: string): Promise<void> {
+      speech.stop();
+      if (!voicePreviewer) {
+        const mod = await import('./gemini-live');
+        voicePreviewer = new mod.GeminiVoicePreviewer();
+      }
+
+      if (
+        voicePreviewer.activeVoice === voiceName &&
+        (previewState === 'connecting' || previewState === 'playing')
+      ) {
+        voicePreviewer.stop();
+        previewState = 'idle';
+        previewingVoice = '';
+        previewDetail = '';
+        updateVoicePickerUi();
+        return;
+      }
+
+      const modelId =
+        root.querySelector<HTMLInputElement>('#cfg-gemini-model')?.value.trim() || config.geminiModel;
+      const langChecked = root.querySelector<HTMLInputElement>('input[name="language"]:checked')?.value;
+      const demoLang: Language = langChecked === 'hi' ? 'hi' : 'gu';
+
+      previewingVoice = voiceName;
+      previewDetail = `Connecting to ${voiceName} (${modelId})...`;
+      previewState = 'connecting';
+      updateVoicePickerUi();
+
+      await voicePreviewer.preview(voiceName, modelId, demoLang, (st, voice, detail) => {
+        if (st === 'connecting') {
+          previewState = 'connecting';
+          previewingVoice = voice;
+          previewDetail = `Connecting to ${voice}...`;
+        } else if (st === 'playing') {
+          previewState = 'playing';
+          previewingVoice = voice;
+          previewDetail = `Playing ${voice} sample...`;
+        } else if (st === 'error') {
+          previewState = 'error';
+          previewingVoice = '';
+          previewDetail = detail || `Could not preview ${voice}.`;
+        } else {
+          if (previewingVoice === voice) {
+            previewState = 'idle';
+            previewingVoice = '';
+            previewDetail = '';
+          }
+        }
+        updateVoicePickerUi();
+      });
+    }
+
+    root.querySelectorAll<HTMLButtonElement>('.voice-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        const vName = card.dataset.voice || '';
+        if (!vName) return;
+        config.geminiVoiceName = vName;
+        updateVoicePickerUi();
+        void runVoiceDemo(vName);
+      });
+    });
+
+    root.querySelector('#btn-demo-voice')?.addEventListener('click', () => {
+      void runVoiceDemo(config.geminiVoiceName || DEFAULT_CONFIG.geminiVoiceName);
+    });
+
     root.querySelector<HTMLFormElement>('#settings-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       syncWatchlistInputsFromDom();
@@ -555,7 +702,7 @@ export function mountAdminApp(root: HTMLElement): void {
         ttsEngine: (root.querySelector<HTMLSelectElement>('#cfg-tts')?.value as AppConfig['ttsEngine']) || 'auto',
         enableGeminiAssistant: Boolean(root.querySelector<HTMLInputElement>('#cfg-ai-enable')?.checked),
         geminiModel: root.querySelector<HTMLInputElement>('#cfg-gemini-model')?.value.trim() || DEFAULT_CONFIG.geminiModel,
-        geminiVoiceName: root.querySelector<HTMLSelectElement>('#cfg-gemini-voice')?.value || 'Aoede',
+        geminiVoiceName: root.querySelector<HTMLInputElement>('#cfg-gemini-voice')?.value || config.geminiVoiceName || 'Zephyr',
         requireRemoveConfirmation: Boolean(root.querySelector<HTMLInputElement>('#cfg-confirm-remove')?.checked),
         geminiSilenceTimeoutSec: Number(root.querySelector<HTMLInputElement>('#cfg-timeout')?.value || 30),
       };

@@ -225,8 +225,8 @@ export class GeminiLiveController {
       if (this.outputCtx.state === 'suspended') await this.outputCtx.resume();
       this.nextPlayTime = this.outputCtx.currentTime;
 
-      // Prefer models/gemini-3.8-live for natural, ultra-fast real-time voice
-      let modelId = session.model || config.geminiModel || 'models/gemini-3.8-live';
+      // Prefer models/gemini-4-live for ultra-low-latency real-time voice
+      let modelId = session.model || config.geminiModel || 'models/gemini-4-live';
       if (!modelId.startsWith('models/')) modelId = `models/${modelId}`;
 
       this.setupTimeoutTimer = window.setTimeout(() => {
@@ -920,6 +920,238 @@ export class GeminiLiveController {
     }
     if (notifyClosed && cb) {
       cb.onStatusChange('closed', closeReason);
+    }
+  }
+}
+
+export type VoicePreviewState = 'connecting' | 'playing' | 'ended' | 'error';
+
+export class GeminiVoicePreviewer {
+  private ws: WebSocket | null = null;
+  private outputCtx: AudioContext | null = null;
+  private activeSources: AudioBufferSourceNode[] = [];
+  private nextPlayTime = 0;
+  private doneTimer: number | null = null;
+  private timeoutTimer: number | null = null;
+  private generation = 0;
+  private currentVoice: string | null = null;
+  private onStateCb: ((state: VoicePreviewState, voice: string, detail?: string) => void) | null = null;
+
+  public get activeVoice(): string | null {
+    return this.currentVoice;
+  }
+
+  public stop(): void {
+    this.generation += 1;
+    const prevVoice = this.currentVoice;
+    const prevCb = this.onStateCb;
+    this.currentVoice = null;
+    this.onStateCb = null;
+
+    if (this.doneTimer !== null) {
+      window.clearTimeout(this.doneTimer);
+      this.doneTimer = null;
+    }
+    if (this.timeoutTimer !== null) {
+      window.clearTimeout(this.timeoutTimer);
+      this.timeoutTimer = null;
+    }
+    for (const s of this.activeSources) {
+      try {
+        s.stop();
+      } catch {
+        // Ignore
+      }
+    }
+    this.activeSources = [];
+    if (this.outputCtx) {
+      void this.outputCtx.close();
+      this.outputCtx = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+    if (prevVoice && prevCb) {
+      prevCb('ended', prevVoice);
+    }
+  }
+
+  public async preview(
+    voiceName: string,
+    modelOverride: string,
+    lang: Language,
+    onState: (state: VoicePreviewState, voice: string, detail?: string) => void
+  ): Promise<void> {
+    this.stop();
+    const myGen = this.generation;
+    this.currentVoice = voiceName;
+    this.onStateCb = onState;
+    onState('connecting', voiceName);
+
+    try {
+      const session = await requestGeminiSession();
+      if (myGen !== this.generation) return;
+
+      this.outputCtx = new AudioContext({ sampleRate: 24000 });
+      if (this.outputCtx.state === 'suspended') {
+        await this.outputCtx.resume();
+      }
+      this.nextPlayTime = this.outputCtx.currentTime;
+
+      let modelId = (modelOverride || session.model || 'models/gemini-4-live').trim();
+      if (!modelId.startsWith('models/')) modelId = `models/${modelId}`;
+
+      const ws = new WebSocket(session.wsUrl);
+      this.ws = ws;
+      let setupDone = false;
+
+      this.timeoutTimer = window.setTimeout(() => {
+        if (myGen === this.generation && !setupDone) {
+          onState('error', voiceName, 'Voice preview timed out.');
+          this.stop();
+        }
+      }, 10_000);
+
+      ws.onopen = () => {
+        if (myGen !== this.generation) return;
+        ws.send(
+          JSON.stringify({
+            setup: {
+              model: modelId,
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
+                },
+              },
+              systemInstruction: {
+                parts: [
+                  {
+                    text: 'You are demonstrating your voice in a single short, natural sentence. Do not ask follow-up questions.',
+                  },
+                ],
+              },
+            },
+          })
+        );
+      };
+
+      ws.onmessage = async (event) => {
+        if (myGen !== this.generation) return;
+        let rawText = '';
+        if (typeof event.data === 'string') rawText = event.data;
+        else if (event.data instanceof Blob) rawText = await event.data.text();
+        if (!rawText) return;
+
+        try {
+          const msg = JSON.parse(rawText) as Record<string, unknown>;
+          if (msg.error && typeof msg.error === 'object') {
+            const errObj = msg.error as { message?: string };
+            onState('error', voiceName, errObj.message || 'Voice preview error');
+            this.stop();
+            return;
+          }
+
+          if ('setupComplete' in msg) {
+            setupDone = true;
+            if (this.timeoutTimer !== null) {
+              window.clearTimeout(this.timeoutTimer);
+              this.timeoutTimer = null;
+            }
+            ws.send(
+              JSON.stringify({
+                clientContent: {
+                  turns: [
+                    {
+                      role: 'user',
+                      parts: [
+                        {
+                          text:
+                            lang === 'gu'
+                              ? 'આ એક જ વાક્ય બરાબર બોલો: "નમસ્તે, નિફ્ટી ૫૦ અત્યારે ૨૫,૧૪૪ પોઇન્ટ પર છે. હું તમારી મદદ માટે તૈયાર છું."'
+                              : 'यह एक वाक्य बिल्कुल ऐसे ही बोलें: "नमस्ते, निफ्टी 50 अभी 25,144 पॉइंट पर है। मैं आपकी मदद के लिए तैयार हूँ।"',
+                        },
+                      ],
+                    },
+                  ],
+                  turnComplete: true,
+                },
+              })
+            );
+            return;
+          }
+
+          const serverContent = msg.serverContent as
+            | {
+                modelTurn?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }> };
+                turnComplete?: boolean;
+              }
+            | undefined;
+
+          if (serverContent?.modelTurn?.parts && this.outputCtx) {
+            for (const part of serverContent.modelTurn.parts) {
+              if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/pcm')) {
+                onState('playing', voiceName);
+                if (this.outputCtx.state === 'suspended') {
+                  void this.outputCtx.resume();
+                }
+                const samples = base64ToPcm16Float32(part.inlineData.data);
+                const audioBuffer = this.outputCtx.createBuffer(1, samples.length, 24000);
+                audioBuffer.copyToChannel(samples, 0);
+                const src = this.outputCtx.createBufferSource();
+                src.buffer = audioBuffer;
+                src.connect(this.outputCtx.destination);
+                const startAt = Math.max(this.outputCtx.currentTime, this.nextPlayTime);
+                src.start(startAt);
+                this.nextPlayTime = startAt + audioBuffer.duration;
+                this.activeSources.push(src);
+                src.onended = () => {
+                  this.activeSources = this.activeSources.filter((s) => s !== src);
+                };
+              }
+            }
+          }
+
+          if (serverContent?.turnComplete) {
+            const waitMs = this.outputCtx
+              ? Math.max(100, Math.round((this.nextPlayTime - this.outputCtx.currentTime) * 1000) + 120)
+              : 100;
+            this.doneTimer = window.setTimeout(() => {
+              if (myGen === this.generation) {
+                this.stop();
+              }
+            }, waitMs);
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      };
+
+      ws.onerror = () => {
+        if (myGen === this.generation) {
+          onState('error', voiceName, 'Could not connect to Gemini Live for voice preview.');
+          this.stop();
+        }
+      };
+
+      ws.onclose = (ev) => {
+        if (myGen === this.generation && !setupDone) {
+          onState('error', voiceName, `Voice preview closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ''}).`);
+          this.stop();
+        }
+      };
+    } catch (err) {
+      if (myGen === this.generation) {
+        onState('error', voiceName, err instanceof Error ? err.message : 'Unable to preview voice.');
+        this.stop();
+      }
     }
   }
 }
